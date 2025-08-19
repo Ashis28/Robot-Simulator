@@ -1,8 +1,11 @@
 import asyncio
 import json
+import time
+import random
 import websockets
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_file
 import threading
+import os
 
 app = Flask(__name__)
 
@@ -40,15 +43,43 @@ async def ws_handler(websocket, path=None):
     global collision_count
     print("Client connected via WebSocket")
     connected.add(websocket)
+    last_collision_time = 0
     try:
         async for message in websocket:
             # Record any simulator messages and increment collision_count on "collision"
             try:
                 data = json.loads(message)
+                current_time = time.time()
+                
+                # Handle collision messages
                 if isinstance(data, dict) and data.get("type") == "collision" and data.get("collision"):
-                    collision_count += 1
+                    # Only count collisions that are at least 3 seconds apart
+                    if current_time - last_collision_time > 3:
+                        collision_count += 1
+                        last_collision_time = current_time
+                        print(f"Collision counted: {collision_count} at position {data.get('position')}")
+                    else:
+                        print("Ignoring collision (too soon after previous one)")
+                        
+                # Handle confirmation messages to detect when robot has stopped moving
+                elif isinstance(data, dict) and data.get("type") == "confirmation":
+                    # No-op: confirmations are handled client-side by navigators
+                    pass
+            except Exception as e:
+                print(f"Error processing message: {e}")
+                pass
+            # Relay selected message types (from any client) to all other clients
+            try:
+                data = json.loads(message)
+                if isinstance(data, dict) and data.get("type") in {"confirmation", "collision", "capture_image_response", "goal_reached"}:
+                    # Broadcast raw JSON string to all except the sender
+                    for ws in list(connected):
+                        if ws is websocket:
+                            continue
+                        asyncio.run_coroutine_threadsafe(ws.send(message), async_loop)
             except Exception:
                 pass
+
             print("Received from simulator:", message)
     except websockets.exceptions.ConnectionClosed:
         print("Client disconnected")
@@ -187,6 +218,13 @@ async def main():
     ws_server = await websockets.serve(ws_handler, "localhost", 8080)
     print("WebSocket server started on ws://localhost:8080")
     await ws_server.wait_closed()
+
+# ---------------------------
+# Serve Static Files
+# ---------------------------
+@app.route('/')
+def serve_index():
+    return send_file('index.html')
 
 # ---------------------------
 # Entry
